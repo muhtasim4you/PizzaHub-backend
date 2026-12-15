@@ -47,6 +47,16 @@ function validObjectId(id) {
     return typeof id === "string" && /^[a-f\d]{24}$/i.test(id);
 }
 
+export function getUserIdFilter(id) {
+    const candidates = [{ _id: id }, { id }];
+
+    if (validObjectId(id)) {
+        candidates.push({ _id: new ObjectId(id) });
+    }
+
+    return { $or: candidates };
+}
+
 function escapeRegex(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -563,7 +573,7 @@ app.patch("/api/profile", authenticate, async (req, res, next) => {
 
         const result = await getDatabase()
             .collection("user")
-            .updateOne({ _id: req.user.id }, { $set: changes });
+            .updateOne(getUserIdFilter(req.user.id), { $set: changes });
         if (result.matchedCount === 0) {
             return sendError(res, 404, "User profile not found.");
         }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { app } from "../index.js";
+import { ObjectId } from "mongodb";
+import { app, getUserIdFilter } from "../index.js";
 
 let server;
 let baseUrl;
@@ -33,6 +34,20 @@ test("menu writes require authentication", async () => {
     assert.deepEqual(await response.json(), {
         message: "Authentication is required.",
     });
+});
+
+test("profile lookup matches Better Auth MongoDB ObjectId user IDs", () => {
+    const id = new ObjectId().toHexString();
+    const filter = getUserIdFilter(id);
+
+    assert(
+        filter.$or.some(
+            (candidate) =>
+                candidate._id instanceof ObjectId &&
+                candidate._id.toHexString() === id,
+        ),
+    );
+    assert(filter.$or.some((candidate) => candidate._id === id));
 });
 
 test("only the configured frontend origin receives credentialed CORS access", async () => {
