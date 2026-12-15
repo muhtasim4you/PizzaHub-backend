@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { after, before, test } from "node:test";
 import { ObjectId } from "mongodb";
-import { app, getOrdersFilter, getUserIdFilter } from "../index.js";
+import {
+    app,
+    getOrdersFilter,
+    getUserIdFilter,
+    getVendorMenuLimit,
+    verifyStripeSignature,
+} from "../index.js";
 
 let server;
 let baseUrl;
@@ -52,6 +59,22 @@ test("order history requires authentication", async () => {
     assert.equal(response.status, 401);
 });
 
+test("vendor and admin management routes require authentication", async () => {
+    const paths = [
+        "/api/vendor/menu",
+        "/api/vendor/stats",
+        "/api/admin/users",
+        "/api/admin/menu",
+        "/api/admin/stats",
+        "/api/admin/transactions",
+    ];
+
+    for (const path of paths) {
+        const response = await fetch(`${baseUrl}${path}`);
+        assert.equal(response.status, 401, `${path} should require authentication`);
+    }
+});
+
 test("profile lookup matches Better Auth MongoDB ObjectId user IDs", () => {
     const id = new ObjectId().toHexString();
     const filter = getUserIdFilter(id);
@@ -64,6 +87,35 @@ test("profile lookup matches Better Auth MongoDB ObjectId user IDs", () => {
         ),
     );
     assert(filter.$or.some((candidate) => candidate._id === id));
+});
+
+test("the free menu limit is enforced separately from Premium", () => {
+    assert.equal(getVendorMenuLimit(false), 3);
+    assert.equal(getVendorMenuLimit(true), Infinity);
+});
+
+test("Stripe webhooks require a valid recent signature", () => {
+    const secret = "test-webhook-secret";
+    const payload = Buffer.from('{"type":"test"}');
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = createHmac("sha256", secret)
+        .update(`${timestamp}.`)
+        .update(payload)
+        .digest("hex");
+    const header = `t=${timestamp},v1=${signature}`;
+
+    assert.equal(
+        verifyStripeSignature(payload, header, secret, timestamp * 1000),
+        true,
+    );
+    assert.equal(
+        verifyStripeSignature(payload, header, "wrong-secret", timestamp * 1000),
+        false,
+    );
+    assert.equal(
+        verifyStripeSignature(payload, header, secret, (timestamp + 301) * 1000),
+        false,
+    );
 });
 
 test("only the configured frontend origin receives credentialed CORS access", async () => {

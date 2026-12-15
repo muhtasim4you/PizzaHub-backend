@@ -21,15 +21,23 @@ starts listening.
 | --- | --- | --- |
 | GET | `/api/menu` | Public, approved items only |
 | GET | `/api/menu/:id` | Public, approved items only |
+| GET | `/api/vendor/menu` | Vendor's own menu items |
+| GET | `/api/admin/menu` | Admin, all menu items |
 | POST | `/api/menu` | Vendor |
 | PATCH | `/api/menu/:id` | Owning vendor or admin |
 | DELETE | `/api/menu/:id` | Owning vendor or admin |
 | POST | `/api/orders` | Customer |
-| GET | `/api/orders` | Authenticated customer/vendor; results scoped to that user |
+| GET | `/api/orders` | Customer/vendor's own orders; admins can view all orders |
 | PATCH | `/api/orders/:id` | Owning vendor or admin; accept/reject pending orders |
 | PATCH | `/api/orders/:id/cancel` | Owning customer, pending orders only |
-| PATCH | `/api/profile` | Authenticated user |
+| GET/PATCH | `/api/profile` | Authenticated user's restaurant/profile data |
+| GET | `/api/vendor/stats` | Vendor dashboard metrics |
+| GET/PATCH | `/api/admin/users` and `/api/admin/users/:id` | Admin, list and block/unblock users |
+| GET | `/api/admin/stats` | Admin platform metrics |
+| GET | `/api/admin/transactions` | Admin transaction history |
 | POST | `/api/subscription/checkout` | Vendor |
+| POST | `/api/subscription/portal` | Premium vendor billing management |
+| POST | `/api/subscription/webhook` | Stripe-signed events |
 
 Menu writes are saved as pending approval. Menu item images must be supplied
 as an HTTP(S) URL in `imageUrl`, `image`, or `images`; this API does not accept
@@ -38,6 +46,14 @@ file uploads.
 Order creation expects `itemId` (or `menuId`), `deliveryDate` in `YYYY-MM-DD`
 format, `deliveryAddress`, and an optional `message`. The menu ID must refer to
 an approved item.
+
+The free vendor plan is limited to three active or pending menu items.
+Premium access is enabled only by verified Stripe webhook events; configure
+`STRIPE_WEBHOOK_SECRET` in Stripe's webhook endpoint and subscribe to
+`checkout.session.completed`, `customer.subscription.updated`,
+`customer.subscription.deleted`, `invoice.paid`, and
+`invoice.payment_failed`. The admin role must be granted directly to a trusted
+user record; public registration only creates customer or vendor accounts.
 
 ## Environment
 
@@ -49,6 +65,8 @@ an approved item.
 - `BETTER_AUTH_JWKS_URL`: optional JWKS URL for bearer JWT authentication;
   defaults to `${CLIENT_URL}/api/auth/jwks`.
 - `STRIPE_SECRET_KEY` and `STRIPE_PRICE_ID`: required for vendor checkout.
-- `STRIPE_SUCCESS_URL` and `STRIPE_CANCEL_URL`: optional checkout return URLs.
+- `STRIPE_WEBHOOK_SECRET`: required to verify subscription and transaction events.
+- `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`, and `STRIPE_PORTAL_RETURN_URL`:
+  optional checkout and billing portal return URLs.
 
 Do not commit `.env` files, API keys, private keys, or credential directories.
