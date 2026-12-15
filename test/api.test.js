@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { ObjectId } from "mongodb";
-import { app, getUserIdFilter } from "../index.js";
+import { app, getOrdersFilter, getUserIdFilter } from "../index.js";
 
 let server;
 let baseUrl;
@@ -34,6 +34,22 @@ test("menu writes require authentication", async () => {
     assert.deepEqual(await response.json(), {
         message: "Authentication is required.",
     });
+});
+
+test("order access is scoped to the signed-in customer or vendor", () => {
+    assert.deepEqual(getOrdersFilter({ id: "customer-1", role: "customer" }), {
+        customerId: "customer-1",
+    });
+    assert.deepEqual(getOrdersFilter({ id: "vendor-1", role: "vendor" }), {
+        vendorId: "vendor-1",
+    });
+    assert.deepEqual(getOrdersFilter({ id: "admin-1", role: "admin" }), {});
+    assert.equal(getOrdersFilter({ id: "other-1", role: "guest" }), null);
+});
+
+test("order history requires authentication", async () => {
+    const response = await fetch(`${baseUrl}/api/orders`);
+    assert.equal(response.status, 401);
 });
 
 test("profile lookup matches Better Auth MongoDB ObjectId user IDs", () => {

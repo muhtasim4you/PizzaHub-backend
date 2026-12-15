@@ -25,6 +25,8 @@ starts listening.
 | PATCH | `/api/menu/:id` | Owning vendor or admin |
 | DELETE | `/api/menu/:id` | Owning vendor or admin |
 | POST | `/api/orders` | Customer |
+| GET | `/api/orders` | Authenticated customer/vendor; results scoped to that user |
+| PATCH | `/api/orders/:id` | Owning vendor or admin; accept/reject pending orders |
 | PATCH | `/api/orders/:id/cancel` | Owning customer, pending orders only |
 | PATCH | `/api/profile` | Authenticated user |
 | POST | `/api/subscription/checkout` | Vendor |

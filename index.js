@@ -57,6 +57,32 @@ export function getUserIdFilter(id) {
     return { $or: candidates };
 }
 
+export function getOrdersFilter(user) {
+    if (user.role === "admin") {
+        return {};
+    }
+    if (user.role === "vendor") {
+        return { vendorId: user.id };
+    }
+    if (user.role === "customer") {
+        return { customerId: user.id };
+    }
+
+    return null;
+}
+
+function serializeOrder(order) {
+    const {
+        _id,
+        customerId,
+        customerEmail,
+        vendorId,
+        ...publicOrder
+    } = order;
+
+    return { ...publicOrder, id: _id.toString() };
+}
+
 function escapeRegex(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -438,6 +464,25 @@ app.delete(
     },
 );
 
+app.get("/api/orders", authenticate, async (req, res, next) => {
+    try {
+        const filter = getOrdersFilter(req.user);
+        if (!filter) {
+            return sendError(res, 403, "You do not have permission to view orders.");
+        }
+
+        const orders = await getDatabase()
+            .collection("orders")
+            .find(filter)
+            .sort({ createdAt: -1 })
+            .limit(100)
+            .toArray();
+        res.json({ orders: orders.map(serializeOrder) });
+    } catch (error) {
+        next(error);
+    }
+});
+
 app.post("/api/orders", authenticate, requireRole("customer"), async (req, res, next) => {
     try {
         const itemId = req.body.itemId || req.body.menuId;
@@ -495,6 +540,61 @@ app.post("/api/orders", authenticate, requireRole("customer"), async (req, res, 
         next(error);
     }
 });
+
+app.patch(
+    "/api/orders/:id",
+    authenticate,
+    requireRole("vendor", "admin"),
+    async (req, res, next) => {
+        try {
+            if (!validObjectId(req.params.id)) {
+                return sendError(res, 404, "Order not found.");
+            }
+            if (!["accepted", "rejected"].includes(req.body.status)) {
+                return sendError(res, 400, "Order status must be accepted or rejected.");
+            }
+
+            const collection = getDatabase().collection("orders");
+            const order = await collection.findOne({
+                _id: new ObjectId(req.params.id),
+            });
+            if (!order) {
+                return sendError(res, 404, "Order not found.");
+            }
+            if (req.user.role === "vendor" && order.vendorId !== req.user.id) {
+                return sendError(res, 403, "You do not own this order.");
+            }
+            if (order.status !== "pending") {
+                return sendError(res, 409, "Only pending orders can be updated.");
+            }
+
+            const updatedAt = new Date();
+            const ownershipFilter =
+                req.user.role === "vendor" ? { vendorId: req.user.id } : {};
+            const result = await collection.updateOne(
+                {
+                    _id: order._id,
+                    status: "pending",
+                    ...ownershipFilter,
+                },
+                { $set: { status: req.body.status, updatedAt } },
+            );
+            if (result.matchedCount === 0) {
+                return sendError(res, 409, "This order has already been updated.");
+            }
+
+            res.json({
+                order: serializeOrder({
+                    ...order,
+                    status: req.body.status,
+                    updatedAt,
+                }),
+            });
+        } catch (error) {
+            next(error);
+        }
+    },
+);
 
 app.patch(
     "/api/orders/:id/cancel",
