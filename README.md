@@ -38,6 +38,7 @@ starts listening.
 | POST | `/api/subscription/checkout` | Vendor |
 | POST | `/api/subscription/portal` | Premium vendor billing management |
 | POST | `/api/subscription/webhook` | Stripe-signed events |
+| POST | `/payments/checkout-verify` | Authenticated vendor verifying their completed Checkout session |
 
 Menu writes are saved as pending approval. Menu item images must be supplied
 as an HTTP(S) URL in `imageUrl`, `image`, or `images`; this API does not accept
@@ -48,12 +49,16 @@ format, `deliveryAddress`, and an optional `message`. The menu ID must refer to
 an approved item.
 
 The free vendor plan is limited to three active or pending menu items.
-Premium access is enabled only by verified Stripe webhook events; configure
-`STRIPE_WEBHOOK_SECRET` in Stripe's webhook endpoint and subscribe to
+Premium access is enabled only after the backend verifies the subscription
+directly with Stripe. The authenticated checkout verification endpoint handles
+the success redirect; configure `STRIPE_WEBHOOK_SECRET` for signed webhook
+updates and subscribe to
 `checkout.session.completed`, `customer.subscription.updated`,
 `customer.subscription.deleted`, `invoice.paid`, and
 `invoice.payment_failed`. The admin role must be granted directly to a trusted
 user record; public registration only creates customer or vendor accounts.
+`STRIPE_PRICE_ID` must be an active monthly recurring Price in the same Stripe
+account as `STRIPE_SECRET_KEY`.
 
 ## Environment
 

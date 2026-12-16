@@ -7,6 +7,7 @@ import {
     getOrdersFilter,
     getUserIdFilter,
     getVendorMenuLimit,
+    isStripeCheckoutPending,
     verifyStripeSignature,
 } from "../index.js";
 
@@ -57,6 +58,27 @@ test("order access is scoped to the signed-in customer or vendor", () => {
 test("order history requires authentication", async () => {
     const response = await fetch(`${baseUrl}/api/orders`);
     assert.equal(response.status, 401);
+});
+
+test("Stripe checkout verification requires authentication", async () => {
+    const response = await fetch(`${baseUrl}/payments/checkout-verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: "cs_test_unverified" }),
+    });
+    assert.equal(response.status, 401);
+});
+
+test("delayed Checkout payments remain pending until Stripe confirms them", () => {
+    const checkout = {
+        mode: "subscription",
+        status: "complete",
+        payment_status: "unpaid",
+    };
+
+    assert.equal(isStripeCheckoutPending(checkout), true);
+    assert.equal(isStripeCheckoutPending({ ...checkout, payment_status: "paid" }, "incomplete"), true);
+    assert.equal(isStripeCheckoutPending({ ...checkout, payment_status: "paid" }, "active"), false);
 });
 
 test("vendor and admin management routes require authentication", async () => {

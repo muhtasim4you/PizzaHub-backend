@@ -6,6 +6,7 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { MongoClient, ObjectId } from "mongodb";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import Stripe from "stripe";
 
 const app = express();
 const port = Number(process.env.PORT || 8000);
@@ -348,8 +349,8 @@ app.get("/api/menu", async (req, res, next) => {
             sort === "price-asc"
                 ? { price: 1 }
                 : sort === "price-desc"
-                  ? { price: -1 }
-                  : { isFeatured: -1, createdAt: -1 };
+                    ? { price: -1 }
+                    : { isFeatured: -1, createdAt: -1 };
         const items = await getDatabase()
             .collection("menu")
             .find(query)
@@ -1061,45 +1062,41 @@ app.post(
 
         const successUrl =
             process.env.STRIPE_SUCCESS_URL ||
-            `${frontendUrl}/payment-success?session_id={CHECKOUT_SESSION_ID}`;
+            `${frontendUrl}/success?session_id={CHECKOUT_SESSION_ID}`;
         const cancelUrl =
             process.env.STRIPE_CANCEL_URL || `${frontendUrl}/payment-cancel`;
-        const params = new URLSearchParams();
-        params.set("mode", "subscription");
-        params.set("line_items[0][price]", priceId);
-        params.set("line_items[0][quantity]", "1");
-        params.set("client_reference_id", req.user.id);
-        params.set("subscription_data[metadata][userId]", req.user.id);
-        params.set("success_url", successUrl);
-        params.set("cancel_url", cancelUrl);
-        if (req.user.stripeCustomerId) {
-            params.set("customer", req.user.stripeCustomerId);
-        } else if (req.user.email) {
-            params.set("customer_email", req.user.email);
-        }
 
         try {
-            const stripeResponse = await fetch(
-                "https://api.stripe.com/v1/checkout/sessions",
-                {
-                    method: "POST",
-                    headers: {
-                        Authorization: `Bearer ${stripeKey}`,
-                        "Content-Type": "application/x-www-form-urlencoded",
-                    },
-                    body: params,
-                    signal: AbortSignal.timeout(10000),
-                },
-            );
-            const checkout = await stripeResponse.json();
-            if (!stripeResponse.ok) {
-                console.error("Stripe Checkout request failed:", checkout.error?.message);
+            const stripeClient = new Stripe(stripeKey);
+            const price = await stripeClient.prices.retrieve(priceId);
+            if (
+                !price.active ||
+                !price.recurring ||
+                price.recurring.interval !== "month"
+            ) {
                 return sendError(
                     res,
-                    502,
-                    "Stripe could not create a checkout session.",
+                    400,
+                    "STRIPE_PRICE_ID must refer to an active monthly recurring Stripe price.",
                 );
             }
+
+            const checkoutParams = {
+                mode: "subscription",
+                line_items: [{ price: priceId, quantity: 1 }],
+                client_reference_id: req.user.id,
+                subscription_data: { metadata: { userId: req.user.id } },
+                success_url: successUrl,
+                cancel_url: cancelUrl,
+            };
+            if (req.user.stripeCustomerId) {
+                checkoutParams.customer = req.user.stripeCustomerId;
+            } else if (req.user.email) {
+                checkoutParams.customer_email = req.user.email;
+            }
+
+            const checkout =
+                await stripeClient.checkout.sessions.create(checkoutParams);
             if (!checkout.url || !checkout.id) {
                 return sendError(res, 502, "Stripe returned an invalid checkout session.");
             }
@@ -1107,7 +1104,10 @@ app.post(
             res.status(201).json({ id: checkout.id, url: checkout.url });
         } catch (error) {
             console.error("Stripe Checkout request failed:", error.message);
-            sendError(res, 502, "Could not reach Stripe Checkout.");
+            const message = error.type?.startsWith("Stripe")
+                ? error.message
+                : "Could not reach Stripe Checkout.";
+            sendError(res, 502, message);
         }
     },
 );
@@ -1198,6 +1198,17 @@ async function updateVendorSubscription(userId, subscription) {
         );
 }
 
+export function isStripeCheckoutPending(checkout, subscriptionStatus) {
+    const paymentConfirmed = ["paid", "no_payment_required"].includes(
+        checkout?.payment_status,
+    );
+    return (
+        checkout?.mode === "subscription" &&
+        checkout?.status === "complete" &&
+        (!paymentConfirmed || subscriptionStatus === "incomplete")
+    );
+}
+
 app.post("/api/subscription/webhook", async (req, res, next) => {
     const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
     if (!webhookSecret) {
@@ -1273,8 +1284,8 @@ app.post("/api/subscription/webhook", async (req, res, next) => {
             const user = userId
                 ? await userCollection.findOne(getUserIdFilter(userId))
                 : userFilters.length
-                  ? await userCollection.findOne({ $or: userFilters })
-                  : null;
+                    ? await userCollection.findOne({ $or: userFilters })
+                    : null;
 
             if (user) {
                 await getDatabase()
@@ -1347,3 +1358,76 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         process.exitCode = 1;
     });
 }
+// Payments Related APIs
+
+app.post(
+    "/payments/checkout-verify",
+    authenticate,
+    requireRole("vendor"),
+    async (req, res, next) => {
+        const { sessionId } = req.body || {};
+        if (typeof sessionId !== "string" || !sessionId.trim()) {
+            return sendError(res, 400, "A valid Stripe Checkout session ID is required.");
+        }
+
+        const stripeKey = process.env.STRIPE_SECRET_KEY;
+        if (!stripeKey) {
+            return sendError(res, 503, "Stripe is not configured on the server.");
+        }
+
+        try {
+            const stripeClient = new Stripe(stripeKey);
+            const checkout =
+                await stripeClient.checkout.sessions.retrieve(sessionId);
+            const checkoutUserId =
+                checkout.client_reference_id || checkout.metadata?.userId;
+            if (checkoutUserId !== req.user.id) {
+                return sendError(res, 403, "This checkout session belongs to another account.");
+            }
+            if (checkout.mode !== "subscription" || checkout.status !== "complete") {
+                return sendError(res, 409, "Stripe has not confirmed this subscription payment.");
+            }
+            if (isStripeCheckoutPending(checkout)) {
+                return res.status(202).json({
+                    success: false,
+                    pending: true,
+                    message: "Stripe is still processing this payment.",
+                });
+            }
+
+            const subscriptionId =
+                typeof checkout.subscription === "string"
+                    ? checkout.subscription
+                    : checkout.subscription?.id;
+            if (!subscriptionId) {
+                return sendError(res, 409, "The completed checkout has no subscription.");
+            }
+
+            const subscription =
+                await stripeClient.subscriptions.retrieve(subscriptionId);
+            if (isStripeCheckoutPending(checkout, subscription.status)) {
+                return res.status(202).json({
+                    success: false,
+                    pending: true,
+                    message: "Stripe is still activating this subscription.",
+                });
+            }
+            if (!["active", "trialing"].includes(subscription.status)) {
+                return sendError(res, 409, "The Stripe subscription is not active.");
+            }
+
+            await updateVendorSubscription(req.user.id, subscription);
+            return res.json({
+                success: true,
+                subscriptionStatus: subscription.status,
+            });
+        } catch (error) {
+            if (error.type?.startsWith("Stripe")) {
+                console.error("Stripe Checkout verification failed:", error.message);
+                return sendError(res, 502, error.message);
+            }
+            return next(error);
+        }
+    },
+);
+export default app;
